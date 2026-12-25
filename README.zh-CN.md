@@ -287,23 +287,27 @@ serverlessAdapter({
 
 ## 运行时配置（`@geek-fun/serverless-adapter/config`）
 
-当部署解析了 `${config_sets.*}` 引用时，CLI 会自动向函数环境变量注入
-`SI_CONFIG_TOKEN` 与 `SI_CONSOLE_URL`。该子模块用于在函数运行时读取合并后的配置快照——在 Console 移动 `latest` 标签即可完成热更新，无需重新部署：
+部署引用 `${config_sets.*}` 的服务时，CLI 注入 `SI_CONFIG_TOKEN` 和 `SI_CONSOLE_URL`。
+SDK 仅读取已生效配置。编辑草稿不影响运行时。关联字段要从同一份快照中读取。
 
 ```typescript
 import { createConfigSet } from '@geek-fun/serverless-adapter/config';
 
-const config = createConfigSet(); // 异步预取，与函数冷启动并行
+const config = createConfigSet();
 
 export const handler = async () => {
-  const host = await config.get('db.host');          // 按条目类型解析（string/number/boolean/json）
-  const pwd = await config.getSecret('db.password'); // 已解密的密钥字符串
-  const snap = await config.snapshot();              // 不可变快照视图 + snapshotVersion
-  await config.refresh();                            // 强制刷新（失败时保留最近一次成功快照）
+  const { entries } = await config.snapshot();
+  const host = entries.find(item => item.key === 'db.host')?.value;
+  const password = entries.find(item => item.key === 'db.password')?.value;
+  if (!host || !password) throw new Error('Missing database configuration');
 };
 ```
 
-快照在内存中缓存（默认 60s TTL、5s 请求超时与失败退避）并软降级：刷新失败时会继续返回最近一次可用快照。本地开发无 token 时会自动读取 `si local` 写入的 `.serverlessinsight/local-config.json`。
+默认 60 秒 TTL 到期后的首次读取会刷新快照，发布或回滚随成功刷新生效。
+**任何刷新失败都会立即清缓存并拒绝读取**，包括超时、网络故障、无效响应、401、403、429 和 5xx。
+请求超时和重试退避均默认为 5 秒。退避期间读取报错，可调用 `refresh()` 立即重试。
+撤销令牌后需要更换有效凭证。仅当令牌和地址均缺失时，本地模式才读取
+`si local` 写入的 `.serverlessinsight/local-config.json`。
 
 ## 定时器与非 HTTP 触发器
 

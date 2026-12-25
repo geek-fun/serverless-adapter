@@ -51,7 +51,7 @@ const sampleEntries: EntryTuple[] = [
   ['app.meta', '{"tier":"pro","retries":3}', false, 'json'],
 ];
 
-describe('createConfigSet runtime SDK (epic #53 P2)', () => {
+describe('createConfigSet runtime SDK', () => {
   afterEach(() => {
     delete process.env['SI_CONFIG_TOKEN'];
     delete process.env['SI_CONSOLE_URL'];
@@ -155,7 +155,7 @@ describe('createConfigSet runtime SDK (epic #53 P2)', () => {
     );
   });
 
-  it('serves last-good snapshot with backoff when TTL refresh fails', async () => {
+  it('rejects reads during backoff when TTL refresh fails', async () => {
     const fetchMock = jest
       .fn()
       .mockResolvedValueOnce(jsonResponse(saasSnapshotBody(sampleEntries, 7)))
@@ -168,13 +168,12 @@ describe('createConfigSet runtime SDK (epic #53 P2)', () => {
     await expect(config.get('db.host')).resolves.toBe('db.prod.internal');
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    // Expired TTL triggers one refresh attempt; failure serves stale snapshot and backs off.
-    await expect(config.get('db.host')).resolves.toBe('db.prod.internal');
-    await expect(config.get('db.host')).resolves.toBe('db.prod.internal');
+    await expect(config.get('db.host')).rejects.toThrow('network down');
+    await expect(config.get('db.host')).rejects.toThrow('backoff');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('preserves last-good snapshot even when an explicit refresh() fails', async () => {
+  it('clears the snapshot when an explicit refresh() fails', async () => {
     const fetchMock = jest
       .fn()
       .mockResolvedValueOnce(jsonResponse(saasSnapshotBody(sampleEntries, 7)))
@@ -184,12 +183,11 @@ describe('createConfigSet runtime SDK (epic #53 P2)', () => {
 
     // Explicit refresh surfaces the error to the caller...
     await expect(config.refresh()).rejects.toThrow('saas outage');
-    // ...but never destroys the cached last-good snapshot for subsequent reads.
-    await expect(config.get('db.host')).resolves.toBe('db.prod.internal');
-    expect((await config.snapshot()).snapshotVersion).toBe(7);
+    await expect(config.get('db.host')).rejects.toThrow('backoff');
+    await expect(config.snapshot()).rejects.toThrow('backoff');
   });
 
-  it('aborts hung fetches when timeoutMs elapses and falls back to last-good cache', async () => {
+  it('aborts hung fetches when timeoutMs elapses and rejects the stale read', async () => {
     const fetchMock = jest
       .fn()
       .mockResolvedValueOnce(jsonResponse(saasSnapshotBody(sampleEntries, 7)))
@@ -207,7 +205,7 @@ describe('createConfigSet runtime SDK (epic #53 P2)', () => {
     });
     await expect(config.get('db.host')).resolves.toBe('db.prod.internal');
     await new Promise((resolve) => setTimeout(resolve, 25));
-    await expect(config.get('db.host')).resolves.toBe('db.prod.internal');
+    await expect(config.get('db.host')).rejects.toThrow('aborted');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     // Disable timeout (timeoutMs: 0) executes cleanly without setting an abort timer.
     const noTimeoutFetch = jest
@@ -217,10 +215,89 @@ describe('createConfigSet runtime SDK (epic #53 P2)', () => {
     await expect(noTimeoutConfig.get('db.host')).resolves.toBe('db.prod.internal');
   });
 
+  it.each([401, 403, 404])('invalidates even a warm snapshot on HTTP %i', async (status) => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(saasSnapshotBody(sampleEntries)))
+      .mockResolvedValueOnce(jsonResponse({}, false, status))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(jsonResponse(saasSnapshotBody([['db.password', 'replacement', true]], 8)));
+    const config = makeConfigSet(fetchMock, { prefetch: false });
+    await expect(config.getSecret('db.password')).resolves.toBe('sup3r-s3cret');
+    await expect(config.refresh()).rejects.toThrow(`HTTP ${status}`);
+    await expect(config.snapshot()).rejects.toThrow('backoff');
+    await expect(config.refresh()).rejects.toThrow('offline');
+    await config.refresh();
+    await expect(config.getSecret('db.password')).resolves.toBe('replacement');
+  });
+
+  it.each([408, 429, 503])(
+    'denies every read during HTTP %i backoff and recovers',
+    async (status) => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+      const fetchMock = jest
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(saasSnapshotBody(sampleEntries)))
+        .mockResolvedValue(jsonResponse({}, false, status));
+      const config = makeConfigSet(fetchMock, { prefetch: false, retryBackoffMs: 5000 });
+      const snapshot = await config.snapshot();
+      clock.mockReturnValue(61000);
+      await expect(config.snapshot()).rejects.toThrow(`HTTP ${status}`);
+      clock.mockReturnValue(65999);
+      await expect(config.getSecret('db.password')).rejects.toThrow('backoff');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      clock.mockReturnValue(66000);
+      fetchMock.mockResolvedValue(
+        jsonResponse(
+          saasSnapshotBody(
+            [
+              ['db.host', 'next'],
+              ['db.password', 'rotated', true],
+            ],
+            8,
+          ),
+        ),
+      );
+      const next = await config.snapshot();
+      expect(next.entries.map((e) => e.value)).toEqual(['next', 'rotated']);
+      expect(snapshot.entries[0]?.value).toBe('db.prod.internal');
+    },
+  );
+
+  it('does not fall through to local files with incomplete remote credentials', async () => {
+    const config = createConfigSet({
+      token: 'bound',
+      consoleUrl: '',
+      localFilePath: 'local-config.json',
+    });
+    await expect(config.snapshot()).rejects.toThrow('not configured');
+  });
+
   it('surfaces errors when initial fetch fails and no cached snapshot exists', async () => {
     const fetchMock = jest.fn().mockRejectedValue(new Error('network down'));
     const config = makeConfigSet(fetchMock);
     await expect(config.get('db.host')).rejects.toThrow('network down');
+  });
+
+  it('blocks concurrent readers and drops cached secrets on failed manual revalidation', async () => {
+    const denied = { ...saasSnapshotBody(sampleEntries), code: 4030 };
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(saasSnapshotBody(sampleEntries)))
+      .mockResolvedValueOnce(jsonResponse(denied))
+      .mockResolvedValueOnce(jsonResponse({ code: 2000, data: { entries: [null] } }));
+    const config = makeConfigSet(fetchMock, { prefetch: false });
+    await config.snapshot();
+    const results = await Promise.allSettled([
+      config.refresh(),
+      config.get('db.host'),
+      config.getSecret('db.password'),
+      config.snapshot(),
+    ]);
+    expect(results.every((r) => r.status === 'rejected')).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await expect(config.refresh()).rejects.toThrow('valid snapshot');
+    await expect(config.getSecret('db.password')).rejects.toThrow('backoff');
   });
 
   it('surfaces HTTP failures and rejects malformed payloads', async () => {

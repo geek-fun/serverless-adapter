@@ -297,28 +297,30 @@ positional form stays canonical for HTTP-only apps.
 
 ## Runtime config (`@geek-fun/serverless-adapter/config`)
 
-When a deploy resolves `${config_sets.*}` references, the CLI injects
-`SI_CONFIG_TOKEN` + `SI_CONSOLE_URL` into the function environment. The config
-submodule reads the merged snapshot at runtime — hot updates land by moving the
-`latest` tag in the Console, with no redeploy:
+Deploying a service that references `${config_sets.*}` injects `SI_CONFIG_TOKEN`
+and `SI_CONSOLE_URL`. The SDK reads released values. Editing a draft never
+changes the runtime snapshot. Read related fields from a single snapshot.
 
 ```typescript
 import { createConfigSet } from '@geek-fun/serverless-adapter/config';
 
-const config = createConfigSet(); // async prefetch, parallel with cold start
+const config = createConfigSet();
 
 export const handler = async () => {
-  const host = await config.get('db.host');          // type-aware value (string/number/boolean/json)
-  const pwd = await config.getSecret('db.password'); // decrypted secret string
-  const snap = await config.snapshot();              // immutable view + snapshotVersion
-  await config.refresh();                            // force refetch (keeps last-good cache on failure)
+  const { entries } = await config.snapshot();
+  const host = entries.find(item => item.key === 'db.host')?.value;
+  const password = entries.find(item => item.key === 'db.password')?.value;
+  if (!host || !password) throw new Error('Missing database configuration');
 };
 ```
 
-Snapshots cache in memory (60s TTL, 5s fetch timeout + failure backoff) and fail
-soft: a failed refresh keeps serving the last-good snapshot. Local development
-reads the snapshot written by `si local` (`.serverlessinsight/local-config.json`)
-when no token is present.
+The first read after the default 60-second TTL refreshes the snapshot. A release or
+rollback becomes visible on a successful refresh. **Any failed refresh clears the
+cache and rejects reads**, including timeouts, network outages, invalid responses,
+401, 403, 429 and 5xx. No stale reads are allowed. The default timeout and retry
+backoff are five seconds each. Reads during backoff fail. Use `refresh()` to retry
+immediately. A revoked token needs replacement. Local mode reads
+`.serverlessinsight/local-config.json` only when both the token and URL are absent.
 
 ## Timer and non-HTTP triggers
 

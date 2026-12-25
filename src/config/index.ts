@@ -1,14 +1,13 @@
 /**
- * ServerlessInsight runtime ConfigSet SDK (epic #53 P2 / ADR-006).
+ * ServerlessInsight runtime ConfigSet SDK.
  *
  * Deploy injects `SI_CONFIG_TOKEN` (a `sirt_` runtime key bound to the
  * function's service+stage) and `SI_CONSOLE_URL`; `createConfigSet()` starts a
  * non-blocking prefetch in parallel with handler cold-start, caches the merged
  * snapshot in memory (default 60s TTL) and serves `get` / `getSecret` /
- * `snapshot` from the cached view. Failed refreshes keep serving the last-good
- * snapshot with backoff — a transient SaaS outage never takes the function down.
+ * `snapshot` from the cached view. Any failed refresh invalidates the snapshot immediately.
  *
- * Local mode: when `SI_CONFIG_TOKEN` is absent, `si local`'s snapshot file
+ * Local mode: when both runtime settings are absent, `si local`'s snapshot file
  * (`.serverlessinsight/local-config.json`) is read directly on Node runtimes.
  */
 
@@ -51,9 +50,9 @@ export type ConfigSetOptions = {
   readonly token?: string;
   /** Snapshot cache TTL in ms (default 60_000). */
   readonly ttlMs?: number;
-  /** Fetch timeout in ms before aborting and falling back (default 5_000). */
+  /** Fetch timeout in ms before aborting (default 5_000). */
   readonly timeoutMs?: number;
-  /** Retry backoff in ms after a failed refresh when serving a cached snapshot (default 5_000). */
+  /** Retry backoff in ms after a failed refresh while reads reject (default 5_000). */
   readonly retryBackoffMs?: number;
   /** Keys to include in the snapshot (applied both server-side and in local mode). */
   readonly include?: readonly string[];
@@ -75,8 +74,7 @@ export type ConfigSet = {
   readonly getSecret: (key: string) => Promise<string>;
   /** Immutable view of the current snapshot and its `snapshotVersion`. */
   readonly snapshot: () => Promise<ConfigSetSnapshot>;
-  /** Force a fresh fetch ignoring TTL and backoff; keeps the last-good snapshot
-   * intact for subsequent reads even if this refresh fails. */
+  /** Force a fresh fetch, bypassing TTL and backoff. Always throws on failure. */
   readonly refresh: () => Promise<void>;
 };
 
@@ -248,7 +246,7 @@ export const parseConfigSetValue = (entry: ConfigSetEntry): ConfigSetValue => {
 };
 
 /**
- * Create a functional runtime ConfigSet client (epic #53 P2).
+ * Create a functional runtime ConfigSet client.
  *
  * Call at module init so the non-blocking prefetch overlaps handler cold-start.
  * Never throws on construction: failed initial fetches surface on reads (or
@@ -306,6 +304,9 @@ export const createConfigSet = (options?: ConfigSetOptions): ConfigSet => {
         throw new Error(`ConfigSet fetch failed: HTTP ${response.status}`);
       }
       const body = (await response.json()) as { code?: number; data?: unknown };
+      if (body?.code !== undefined && body.code !== 2000) {
+        throw new Error('ConfigSet request was rejected');
+      }
       const normalized = normalizeConfigSetSnapshot(body?.data);
       if (!normalized) {
         throw new Error('ConfigSet response missing valid snapshot data');
@@ -321,7 +322,7 @@ export const createConfigSet = (options?: ConfigSetOptions): ConfigSet => {
       inFlight = (async () => {
         try {
           if (!consoleUrl || !token) {
-            const local = readLocalSnapshot();
+            const local = !token && !consoleUrl && readLocalSnapshot();
             if (local) {
               state = { snapshot: local, fetchedAt: Date.now(), retryAfter: 0 };
               return local;
@@ -334,31 +335,23 @@ export const createConfigSet = (options?: ConfigSetOptions): ConfigSet => {
           state = { snapshot: fresh, fetchedAt: Date.now(), retryAfter: 0 };
           return fresh;
         } catch (error) {
-          if (state.snapshot) {
-            state = { ...state, retryAfter: Date.now() + retryBackoffMs };
-          }
+          state = { snapshot: null, fetchedAt: 0, retryAfter: Date.now() + retryBackoffMs };
           throw error;
-        } finally {
-          inFlight = null;
         }
-      })();
+      })().finally(() => {
+        inFlight = null;
+      });
     }
     return inFlight;
   };
 
   const ensureFresh = async (): Promise<ConfigSetSnapshot> => {
+    if (inFlight) return inFlight;
     const now = Date.now();
-    if (state.snapshot && (now - state.fetchedAt < ttlMs || now < state.retryAfter)) {
-      return state.snapshot;
-    }
-    try {
-      return await loadFresh();
-    } catch (error) {
-      // Last-good fallback: serve the cached snapshot during transient outages;
-      // surface the error only when no snapshot has ever been loaded.
-      if (state.snapshot) return state.snapshot;
-      throw error;
-    }
+    if (now < state.retryAfter) throw new Error('ConfigSet unavailable during retry backoff');
+    const age = now - state.fetchedAt;
+    if (state.snapshot && age >= 0 && age < ttlMs) return state.snapshot;
+    return loadFresh();
   };
 
   const findEntry = (snapshot: ConfigSetSnapshot, key: string): ConfigSetEntry => {
