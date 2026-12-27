@@ -142,10 +142,51 @@ export abstract class BaseProvider implements ServerlessProvider {
     }
 
     if (type === 'object') {
+      const contentType = this.normalizeHeaders(event.headers)['content-type'] ?? '';
+      const [mediaType, ...parameters] = contentType.split(';');
+      if (mediaType.trim().toLowerCase() === 'application/x-www-form-urlencoded') {
+        return this.encodeFormBody(event.body as object, parameters);
+      }
       return Buffer.from(JSON.stringify(event.body));
     }
 
     throw new Error(`Unexpected event.body type: ${typeof event.body}`);
+  }
+
+  private encodeFormBody(body: object, parameters: string[]): Buffer {
+    for (const parameter of parameters) {
+      const match = /^\s*charset\s*=\s*(.*?)\s*$/i.exec(parameter);
+      if (match && !['utf-8', 'utf8'].includes(match[1].replace(/^"(.*)"$/, '$1').toLowerCase())) {
+        throw new Error('Unsupported charset for reconstructed form body');
+      }
+    }
+
+    const prototype = Object.getPrototypeOf(body);
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new Error('Form body must be a plain object');
+    }
+
+    const form = new URLSearchParams();
+    for (const [key, value] of Object.entries(body)) {
+      const values = Array.isArray(value) ? value : [value];
+      if (values.length === 0) {
+        throw new Error('Form body cannot represent an empty array');
+      }
+      for (const item of values) {
+        if (item === null) {
+          form.append(key, '');
+        } else if (
+          typeof item === 'string' ||
+          typeof item === 'boolean' ||
+          (typeof item === 'number' && Number.isFinite(item))
+        ) {
+          form.append(key, String(item));
+        } else {
+          throw new Error('Form body values must be scalar or arrays of scalars');
+        }
+      }
+    }
+    return Buffer.from(form.toString(), 'utf8');
   }
 
   protected normalizeHeaders(headers: Record<string, string> | null): Record<string, string> {
