@@ -496,6 +496,21 @@ The adapter automatically detects the cloud provider by examining the `context` 
 | AWS        | `awsRequestId`, `invokedFunctionArn`, `functionName`     |
 | Cloudflare | web `Request` event + `waitUntil` on context             |
 
+### URL-encoded form bodies
+
+Some API gateways deliver already-parsed form objects rather than the original
+request bytes. When the declared media type is `application/x-www-form-urlencoded`,
+the adapter reconstructs a UTF-8 form from a plain object (instead of serializing
+it as JSON). Strings, finite numbers, booleans, and null (an empty field) are
+supported. Non-empty arrays of these values create repeated fields. Nested
+objects, empty arrays, unsupported values and non-UTF-8 charsets are rejected.
+
+This reconstruction preserves decoded field values, not byte-level details,
+interleaving of duplicate keys, or the original ordering lost by the gateway.
+For signatures requiring the exact original bytes, configure the gateway to
+preserve them. String, Buffer and Base64-encoded raw bodies are not reconstructed;
+their decoded request bytes are preserved, including repeated and blank fields.
+
 ## Contributing
 
 Contributions are welcome! To work on the adapter locally:
