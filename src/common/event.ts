@@ -1,3 +1,10 @@
+import { isUtf8 } from 'node:buffer';
+
+// Older Node runtimes lack buffer.isUtf8. Avoid replacing malformed bytes in
+// a signed request or returning a corrupt body on a text-only transport.
+export const validUtf8 = (bytes: Buffer): boolean =>
+  typeof isUtf8 === 'function' ? isUtf8(bytes) : Buffer.from(bytes.toString()).equals(bytes);
+
 /**
  * Decode a raw invocation for inspection: Buffer / JSON-string events are
  * parsed, anything else is passed through untouched. An undecodable Buffer or
@@ -8,7 +15,8 @@
 export const decodeRawEvent = (event: unknown): unknown => {
   if (Buffer.isBuffer(event) || typeof event === 'string') {
     try {
-      return JSON.parse(Buffer.isBuffer(event) ? event.toString() : event);
+      if (typeof event === 'string') return JSON.parse(event);
+      return validUtf8(event) ? JSON.parse(event.toString()) : undefined;
     } catch {
       return undefined;
     }

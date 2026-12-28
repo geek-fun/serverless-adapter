@@ -397,6 +397,32 @@ describe('createConfigSet runtime SDK', () => {
       await expect(filtered.get('db.port')).rejects.toThrow('not found in snapshot v4');
     });
 
+    it('uses the session projection and never falls back to stale working-directory data', async () => {
+      jest.spyOn(process, 'cwd').mockReturnValue(tmpDir);
+      const scoped = path.join(tmpDir, 'scoped.json');
+      const write = (file: string, value: string) =>
+        fs.writeFileSync(
+          file,
+          JSON.stringify({ entries: [{ key: 'marker', value, secret: false }] }),
+        );
+      write(localFile, 'old');
+      write(scoped, 'new');
+      const previous = process.env.SI_LOCAL_CONFIG_FILE;
+      process.env.SI_LOCAL_CONFIG_FILE = scoped;
+      try {
+        await expect(createConfigSet().get('marker')).resolves.toBe('new');
+        await expect(createConfigSet({ localFilePath: localFile }).get('marker')).resolves.toBe(
+          'old',
+        );
+        await expect(createConfigSet({ disableLocalFile: true }).get('marker')).rejects.toThrow();
+        fs.unlinkSync(scoped);
+        await expect(createConfigSet().get('marker')).rejects.toThrow(/not configured/);
+      } finally {
+        if (previous === undefined) delete process.env.SI_LOCAL_CONFIG_FILE;
+        else process.env.SI_LOCAL_CONFIG_FILE = previous;
+      }
+    });
+
     it('resolves default local-config.json relative to process.cwd() and rejects missing/corrupt files', async () => {
       jest.spyOn(process, 'cwd').mockReturnValue(tmpDir);
       const fetchMock = jest.fn();

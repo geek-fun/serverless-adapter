@@ -73,10 +73,12 @@ export interface TencentScfResponse {
   multiValueHeaders?: { [key: string]: string[] };
 }
 
-/**
- * Tencent Cloud SCF Event (Buffer containing JSON)
- */
-export type TencentEvent = Buffer;
+export type TencentEvent =
+  | Buffer
+  | string
+  | TencentApiGatewayEvent
+  | TencentFunctionUrlEvent
+  | { Type: 'Timer'; TriggerName?: string; Time?: string; Message?: unknown };
 
 /**
  * Tencent Cloud SCF Handler Type

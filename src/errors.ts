@@ -28,11 +28,9 @@ export class UnsupportedEventError extends Error {
   readonly eventKeys: string[];
 
   constructor({ provider, kind, detail, eventKeys = [] }: UnsupportedEventErrorOptions) {
-    const detailText = detail ? ` (trigger "${detail}")` : '';
-    const keysText = eventKeys.length > 0 ? ` Event keys: ${eventKeys.join(', ')}.` : '';
     super(
-      `Unsupported ${kind} invocation for provider "${provider}"${detailText}: this adapter only handles HTTP events. ` +
-        `Handle non-HTTP triggers in your own entrypoint, or pass { onUnhandledEvent: 'ignore' } to keep the previous behaviour.${keysText}`,
+      `Unsupported ${kind} invocation for provider "${provider}". ` +
+        `Register an event handler or pass { onUnhandledEvent: 'ignore' } for legacy HTTP dispatch.`,
     );
 
     this.name = 'UnsupportedEventError';
@@ -40,6 +38,10 @@ export class UnsupportedEventError extends Error {
     this.kind = kind;
     this.detail = detail;
     this.eventKeys = eventKeys;
+    // Preserve explicit programmatic access without including user-controlled
+    // keys or trigger names in error messages, JSON or default log output.
+    Object.defineProperty(this, 'eventKeys', { enumerable: false });
+    Object.defineProperty(this, 'detail', { enumerable: false });
   }
 }
 

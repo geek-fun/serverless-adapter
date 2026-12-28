@@ -9,7 +9,9 @@ import {
 } from '../types';
 import ServerlessRequest from '../serverlessRequest';
 import url from 'node:url';
-import { debug, decodeRawEvent, decodeTimerPayload } from '../common';
+import { METHODS } from 'node:http';
+import { decodeRawEvent, decodeTimerPayload } from '../common';
+import { requestBody, InvalidBodyError } from '../common/body';
 
 export interface ProviderNormalizeResult {
   request: ServerlessRequest;
@@ -63,29 +65,25 @@ export abstract class BaseProvider implements ServerlessProvider {
     return undefined;
   }
 
-  /**
-   * Positive HTTP markers shared by the API-Gateway style providers. A scheduled
-   * or queue event carries none of these fields, so it is never mistaken for an
-   * HTTP request.
-   *
-   * `method` is deliberately NOT a marker: it is generic enough to appear in
-   * business payloads (a queue message like `{method: 'process'}` would be
-   * silently dispatched into the app — exactly bug #22). Providers whose HTTP
-   * dialect really only has `method` (veFaaS) pair it with `path` in their own
-   * classifyEvent instead.
-   */
-  protected looksLikeHttpEvent(raw: Record<string, unknown>): boolean {
+  protected requireEvent(rawEvent: ProviderEvent): Record<string, unknown> {
+    const raw = this.parseEventPayload(rawEvent);
+    if (!raw) throw new InvalidBodyError(400);
+    return raw;
+  }
+
+  protected isHttpRoute(path: unknown, method: unknown): boolean {
     return (
-      typeof raw.path === 'string' ||
-      typeof raw.rawPath === 'string' ||
-      typeof raw.httpMethod === 'string'
+      typeof path === 'string' &&
+      path.startsWith('/') &&
+      typeof method === 'string' &&
+      METHODS.includes(method.toUpperCase())
     );
   }
 
   /**
    * Parse the `{Type: 'Timer', TriggerName, Time, Message}` envelope into the
    * normalized `TimerEvent`. This is Tencent SCF's documented time-trigger
-   * shape; si also assumes it for veFaaS timers (issue #23). Positive markers
+   * shape, also accepted by legacy veFaaS integrations. Positive markers
    * only: anything without `Type: 'Timer'` yields `null`.
    */
   protected normalizeTypeTimerEvent(rawEvent: ProviderEvent): TimerEvent | null {
@@ -104,9 +102,8 @@ export abstract class BaseProvider implements ServerlessProvider {
   }
 
   createRequest(event: ServerlessEvent): ProviderNormalizeResult {
-    debug(`${this.name}Provider createRequest: ${JSON.stringify({ event })}`);
-    const body = this.parseBody(event);
     const headers = this.normalizeHeaders(event.headers);
+    const body = this.parseBody(event, headers['content-type']);
 
     const request = new ServerlessRequest({
       method: event.httpMethod,
@@ -116,7 +113,9 @@ export abstract class BaseProvider implements ServerlessProvider {
       remoteAddress: '',
       url: url.format({
         pathname: event.path,
-        query: event.queryParameters,
+        ...(event.rawQueryString !== undefined
+          ? { search: event.rawQueryString }
+          : { query: event.queryParameters }),
       }),
       isBase64Encoded: event.isBase64Encoded,
     });
@@ -124,28 +123,26 @@ export abstract class BaseProvider implements ServerlessProvider {
     return { request, isBase64Encoded: event.isBase64Encoded };
   }
 
+  // These endpoints support one string per header and no binary response flag.
+  protected textResponse(response: ServerlessResponse) {
+    const { statusCode, headers, body, isBase64Encoded, multiValueHeaders } = response;
+    const cookies = multiValueHeaders?.['set-cookie'];
+    if (isBase64Encoded || (cookies && cookies.length > 1)) {
+      return { statusCode: 501, headers: {}, body: 'Unsupported response representation' };
+    }
+    const singleHeaders: Record<string, string | string[] | undefined> = { ...headers };
+    if (cookies?.length) singleHeaders['set-cookie'] = cookies[0];
+    return { statusCode, headers: singleHeaders, body };
+  }
+
+  protected checkTextBody(raw: Record<string, unknown>): void {
+    if (raw.isBase64Encoded || Buffer.isBuffer(raw.body)) throw new InvalidBodyError(415);
+  }
+
   abstract formatResponse(response: ServerlessResponse): unknown;
 
-  protected parseBody(event: ServerlessEvent): Buffer | undefined {
-    if (!event.body) {
-      return undefined;
-    }
-
-    if (Buffer.isBuffer(event.body)) {
-      return event.body;
-    }
-
-    const type = typeof event.body;
-
-    if (type === 'string') {
-      return Buffer.from(event.body as string, event.isBase64Encoded ? 'base64' : 'utf8');
-    }
-
-    if (type === 'object') {
-      return Buffer.from(JSON.stringify(event.body));
-    }
-
-    throw new Error(`Unexpected event.body type: ${typeof event.body}`);
+  protected parseBody(event: ServerlessEvent, contentType?: string): Buffer | undefined {
+    return requestBody(event, contentType);
   }
 
   protected normalizeHeaders(headers: Record<string, string> | null): Record<string, string> {

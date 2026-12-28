@@ -188,12 +188,12 @@ describe('TencentProvider', () => {
 
       expect(result.statusCode).toBe(201);
       expect(result.body).toBe('{"message":"Hello"}');
-      expect(result.headers).toEqual({ 'Content-Type': 'application/json' });
+      expect(result.headers).toEqual({ 'Content-Type': 'application/json', 'set-cookie': 'a=1' });
       expect(result).not.toHaveProperty('isBase64Encoded');
       expect(result).not.toHaveProperty('multiValueHeaders');
     });
 
-    it('should strip isBase64Encoded even for binary response in Function URL', () => {
+    it('should reject binary responses without adding isBase64Encoded for Function URL', () => {
       provider.normalizeEvent(Buffer.from(JSON.stringify(createTencentFunctionUrlEvent())));
 
       const result = provider.formatResponse({
@@ -204,6 +204,8 @@ describe('TencentProvider', () => {
         multiValueHeaders: {},
       });
 
+      expect(result.statusCode).toBe(501);
+      expect(result.body).not.toContain('aGVsbG8=');
       expect(result.isBase64Encoded).toBeUndefined();
       expect(result.multiValueHeaders).toBeUndefined();
     });

@@ -1,12 +1,31 @@
+import { STATUS_CODES } from 'node:http';
 import ServerlessResponse from './serverlessResponse';
 import ServerlessRequest from './serverlessRequest';
 
-// eslint-disable-next-line
-const callableFn = (callback: (req: any, res: any) => Promise<void>) => {
+const callableFn = (
+  callback: (
+    req: ServerlessRequest,
+    res: ServerlessResponse,
+    done: (error?: unknown) => void,
+  ) => void | Promise<void>,
+) => {
   return async (request: ServerlessRequest) => {
     const response = new ServerlessResponse(request);
 
-    callback(request, response);
+    // Express's default final handler can log the stack and echo it to the
+    // caller. Preserve application middleware responses and sanitize fallbacks.
+    await callback(request, response, (error) => {
+      if (response.headersSent) return response.end();
+      const status = (error as { status?: number } | null)?.status;
+      response.statusCode = error ? 500 : 404;
+      if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 600) {
+        response.statusCode = status;
+      }
+      if (error) {
+        for (const key of response.getHeaderNames()) response.removeHeader(key);
+      }
+      response.end(STATUS_CODES[response.statusCode] ?? 'Request failed');
+    });
 
     return response;
   };

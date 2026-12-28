@@ -1,7 +1,9 @@
+import { STATUS_CODES } from 'node:http';
 import { constructFramework } from './framework';
 import { waitForStreamComplete, buildResponse } from './transport';
 import { detectProvider, getProvider } from './providers';
-import { debug } from './common';
+import { invocationLog, InvocationStage } from './common';
+import { InvalidBodyError } from './common/body';
 import { UnsupportedEventError, eventKeysOf } from './errors';
 import {
   CloudProvider,
@@ -12,7 +14,6 @@ import {
   ProviderContext,
   ServerlessHandler,
   ServerlessResponse,
-  TimerEvent,
 } from './types';
 
 export interface ServerlessAdapterOptions {
@@ -151,75 +152,84 @@ function serverlessAdapter(
   const serverlessFramework = constructFramework(app);
 
   return async (event: ProviderEvent, context: ProviderContext): Promise<unknown> => {
-    debug(`serverlessAdapter receive event: ${JSON.stringify({ event, context })}`);
+    const log = invocationLog(context);
 
     const provider = adapterOptions.provider
       ? getProvider(adapterOptions.provider)
       : detectProvider(event, context);
 
     if (!provider) {
+      log(undefined, undefined, 'detection');
       throw new Error('Unable to detect cloud provider. Please specify provider option.');
     }
-
-    debug(`serverlessAdapter: Using provider: ${provider.name}`);
 
     // Classification runs BEFORE the try/catch below on purpose: that catch turns
     // errors into a 500 *response*, which a non-HTTP invocation would happily
     // report as a success. An unhandled invocation has to throw to be visible.
     const classification = provider.classifyEvent?.(event) ?? { kind: 'http' as const };
 
-    if (classification.kind !== 'http') {
-      // An explicit handler wins over every fallback policy (issue #23).
-      if (classification.kind === 'timer' && events?.timer) {
-        const timerEvent: TimerEvent = provider.normalizeTimerEvent?.(event) ?? {
-          provider: provider.name,
-          raw: event,
-        };
-        debug(`serverlessAdapter: dispatching timer "${timerEvent.triggerName}" to events.timer`);
-
-        // Verbatim: no HTTP envelope is wrapped around a timer result.
-        return events.timer(timerEvent, context);
-      }
-
-      if (classification.kind === 'unknown' && events?.nonHttp) {
-        debug(`serverlessAdapter: dispatching unrecognized invocation to events.nonHttp`);
-
-        return events.nonHttp(event, context);
+    const { kind } = classification;
+    if (kind !== 'http') {
+      try {
+        if (kind === 'timer' && events?.timer) {
+          const input = provider.normalizeTimerEvent?.(event) ?? {
+            provider: provider.name,
+            raw: event,
+          };
+          const result = await events.timer(input, context);
+          log(provider.name, kind);
+          return result;
+        }
+        if (kind === 'unknown' && events?.nonHttp) {
+          const result = await events.nonHttp(event, context);
+          log(provider.name, kind);
+          return result;
+        }
+      } catch (error) {
+        log(provider.name, kind, 'application');
+        // Non-HTTP failures must remain failures for the platform retry policy.
+        throw error;
       }
 
       if (adapterOptions.onUnhandledEvent !== 'ignore') {
+        log(provider.name, kind, 'classification');
         throw new UnsupportedEventError({
           provider: provider.name,
-          kind: classification.kind,
-          ...(classification.detail ? { detail: classification.detail } : {}),
+          kind,
+          detail: classification.detail,
           eventKeys: eventKeysOf(event),
         });
       }
-
-      debug(
-        `serverlessAdapter: onUnhandledEvent is 'ignore' — dispatching anyway (legacy behaviour)`,
-      );
     }
 
+    let stage: InvocationStage = 'normalization';
     try {
       const normalizedEvent = await provider.normalizeEvent(event);
       const { request } = provider.createRequest(normalizedEvent);
 
-      debug(`serverlessAdapter normalizedEvent: ${JSON.stringify(normalizedEvent)}`);
-
+      stage = 'application';
       const response = await serverlessFramework(request);
       await waitForStreamComplete(response);
 
-      const builtResponse = buildResponse({ request, response });
-
-      return provider.formatResponse(builtResponse as ServerlessResponse);
-    } catch (err) {
-      return {
-        statusCode: 500,
-        body: (err as Error).message,
+      stage = 'response';
+      const built = buildResponse({ request, response });
+      const result = provider.formatResponse(built);
+      const status = (result as ServerlessResponse | null)?.statusCode;
+      const statusCode = typeof status === 'number' ? status : built.statusCode;
+      const category = statusCode === built.statusCode ? 'application' : 'response';
+      log(provider.name, kind, statusCode >= 400 ? category : undefined, statusCode);
+      return result;
+    } catch (error) {
+      const statusCode = error instanceof InvalidBodyError ? error.status : 500;
+      log(provider.name, kind, stage, statusCode);
+      // Use the same response dialect on failure. A Function URL rejects even
+      // isBase64Encoded: false, which would hide the original error behind a 501.
+      return provider.formatResponse({
+        statusCode,
+        body: STATUS_CODES[statusCode]!,
         headers: {},
         isBase64Encoded: false,
-      };
+      });
     }
   };
 }

@@ -5,6 +5,11 @@
   "homepage": "https://www.geekfun.club/",
   "main": "dist/src/index.js",
   "types": "dist/src/index.d.ts",
+  "files": [
+    "dist/src",
+    "fixtures/local-v1.json",
+    "README.zh-CN.md"
+  ],
   "scripts": {
     "test": "jest --runInBand --detectOpenHandles --coverage --coverageReporters json-summary text html lcov",
     "test:ci": "jest --runInBand --ci --coverage --coverageReporters json-summary text html lcov",
@@ -87,7 +92,8 @@
     "./config": {
       "types": "./dist/src/config/index.d.ts",
       "default": "./dist/src/config/index.js"
-    }
+    },
+    "./fixtures/local-v1.json": "./fixtures/local-v1.json"
   },
   "typesVersions": {
     "*": {

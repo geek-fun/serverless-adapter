@@ -53,6 +53,7 @@ Serverless-Adapter is a thin adapter layer that runs **Express**, **Koa**, and *
 - [API Reference](#api-reference)
 - [Timer and non-HTTP triggers](#timer-and-non-http-triggers)
 - [Provider Detection](#provider-detection)
+- [Local compatibility and verification](#local-compatibility-and-verification)
 - [Contributing](#contributing)
 - [Related Projects](#related-projects)
 - [Community](#community)
@@ -70,7 +71,7 @@ Serverless-Adapter is a thin adapter layer that runs **Express**, **Koa**, and *
 
 | Provider               | Service                         | Status       | Trigger Type                            |
 | ---------------------- | ------------------------------- | ------------ | --------------------------------------- |
-| Alibaba Cloud (Aliyun) | Function Compute                | ✅ Supported | API Gateway                             |
+| Alibaba Cloud (Aliyun) | Function Compute                | ✅ Supported | API Gateway and FC3 built-in HTTP       |
 | Tencent Cloud          | Serverless Cloud Function (SCF) | ✅ Supported | Function URL                            |
 | Volcengine             | veFaaS (函数服务)               | ✅ Supported | API Gateway                             |
 | AWS                    | Lambda + API Gateway            | ✅ Supported | API Gateway (REST API v1 & HTTP API v2) |
@@ -254,17 +255,17 @@ A function that handles serverless events. Its result type follows the form:
 
 ```typescript
 // HTTP-only forms (positional app, no `events` handlers): the HTTP envelope
-(event: Buffer, context: ProviderContext) =>
+(event: ProviderEvent, context: ProviderContext) =>
   Promise<{
     statusCode: number;
     body: string;
     headers: Record<string, string>;
-    isBase64Encoded: boolean;
+    isBase64Encoded?: boolean;
   }>;
 
 // Any form with `events` handlers: the invocation may be a timer / queue event,
 // so the result is whatever that handler returned — `ServerlessHandler<unknown>`
-(event: Buffer, context: ProviderContext) => Promise<unknown>;
+(event: ProviderEvent, context: ProviderContext) => Promise<unknown>;
 ```
 
 HTTP invocations return the envelope; the result of a timer / non-HTTP invocation
@@ -321,6 +322,9 @@ cache and rejects reads**, including timeouts, network outages, invalid response
 backoff are five seconds each. Reads during backoff fail. Use `refresh()` to retry
 immediately. A revoked token needs replacement. Local mode reads
 `.serverlessinsight/local-config.json` only when both the token and URL are absent.
+Local workspaces set `SI_LOCAL_CONFIG_FILE` to a private per-service projection.
+An explicit `localFilePath` takes precedence. A missing projection fails closed
+even if a stale working-directory snapshot exists.
 
 ## Timer and non-HTTP triggers
 
@@ -340,12 +344,8 @@ are routed to them; without a matching handler the invocation fails loudly:
 const http = serverlessAdapter(app);
 
 export const handler = (event, context) => http(event, context);
-// A timer trigger makes this invocation reject with:
-//   UnsupportedEventError: Unsupported timer invocation for provider "aliyun"
-//   (trigger "billing-run"): this adapter only handles HTTP events. Handle
-//   non-HTTP triggers in your own entrypoint, or pass
-//   { onUnhandledEvent: 'ignore' } to keep the previous behaviour.
-//   Event keys: triggerTime, triggerName, payload.
+// An unhandled timer rejects with UnsupportedEventError.
+// The error reports the provider and invocation kind.
 ```
 
 ### Handling timers with `events.timer`
@@ -424,7 +424,7 @@ What is recognized per provider:
 | ----------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Aliyun FC3        | `{triggerTime, triggerName, payload}`                                                           | Delivered as a Buffer; plain objects (e.g. `si local`) are accepted as well                                                                                                                                              |
 | Tencent SCF       | `{Type: 'Timer', TriggerName, Time, Message}`                                                    | —                                                                                                                                                                                                                       |
-| Volcengine veFaaS | CloudEvents `{id, source: '/faas/event/timer/{timer_id}', type: 'faas.timer.event', time, data}` | `triggerName` is the timer id parsed from `source` (the event carries no trigger name), `triggerTime` is `time` and `payload` is `data`. The SCF-style envelope that `si local` emits is still accepted. TOS / MQ / TLS CloudEvents are `unknown` and reach `events.nonHttp` |
+| Volcengine veFaaS | CloudEvents `{id, source: '/faas/event/timer/{timer_id}', type: 'faas.timer.event', time, data}` | `triggerName` is the timer id parsed from `source` (the event carries no trigger name), `triggerTime` is `time` and `payload` is `data`. The legacy SCF-style envelope remains supported with a known provider. TOS / MQ / TLS CloudEvents are `unknown` and reach `events.nonHttp` |
 | AWS               | `{version, id, 'detail-type': 'Scheduled Event', source: 'aws.events', resources: [rule ARN]}`   | The rule name from `resources[0]` becomes `triggerName` (`id` as fallback) and `detail` becomes `payload`. An EventBridge **Scheduler** invoking the function with a custom input is indistinguishable from a hand-written event; it is reported as `unknown` and reaches `events.nonHttp` |
 | Cloudflare        | —                                                                                               | Cron Triggers are delivered to the Worker's separate `scheduled()` export, which this adapter never sees — see [Cloudflare boundary](#cloudflare-boundary)                                                                |
 
@@ -432,9 +432,10 @@ What is recognized as an HTTP event, per provider:
 
 | Provider          | HTTP fields                                                                                                                                                             |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Aliyun FC3 / AWS  | API Gateway shapes: `path` / `rawPath` / `httpMethod` (v1), `version: '2.0'` + `rawPath` (v2), ALB (`requestContext.elb` + `httpMethod`)                                  |
-| Tencent SCF       | Function URL (`httpMethod`, `path` optional) and the legacy API Gateway shape (`queryStringParameters` / `requestContext`)                                                 |
-| Volcengine veFaaS | Documented API Gateway structure: `path` + `httpMethod` + `queryStringParameters` + `pathParameters`; the legacy `method` / `query` spelling is still accepted             |
+| Aliyun FC3 | Gateway events use `path` and `httpMethod`. [Built-in HTTP triggers](https://help.aliyun.com/zh/functioncompute/http-trigger-invoking-function) use the encoded `rawPath` and `requestContext.http.method`. A supplied raw query preserves repetitions. Comma-joined fields stay intact. |
+| AWS | API Gateway v1 and ALB use `path` and `httpMethod`. HTTP API v2 uses `version: '2.0'`. |
+| Tencent SCF | [Function URL](https://intl.cloud.tencent.com/document/product/583/69491) uses `httpMethod`, optional `path` and `queryString`. Legacy API Gateway uses `queryStringParameters` or `requestContext`. |
+| Volcengine veFaaS | [API Gateway](https://docs.volcengine.com/docs/vefaas/trigger-event-message-structure?lang=en) uses `path`, `httpMethod`, `queryStringParameters` and `pathParameters`. Legacy `method` and `query` are accepted. |
 
 ### Cloudflare boundary
 
@@ -486,15 +487,45 @@ everything else `unknown`. Never guess.
 
 ## Provider Detection
 
-The adapter automatically detects the cloud provider by examining the `context` object:
+The adapter checks the invocation context and provider-specific event markers. If multiple providers match or none does, select the provider explicitly.
 
 | Provider   | Detection Fields                                         |
 | ---------- | -------------------------------------------------------- |
-| Aliyun     | `service.name`, `tracing`, `logger`, `function.memory`   |
+| Aliyun     | `service.name`, `tracing`, `logger`, credentials with `function.memory`, or a request ID with the FC3 v1 built-in envelope   |
 | Tencent    | `tencentcloud_region`, `tencentcloud_appid`, `namespace` |
-| Volcengine | `requestId`, `region`, `function.memoryMb`               |
+| Volcengine | `requestId` and `region` with account, credentials or memory metadata. With only `requestId`, require a matching `x-faas-request-id` on HTTP or the `faas.timer.event` type               |
 | AWS        | `awsRequestId`, `invokedFunctionArn`, `functionName`     |
 | Cloudflare | web `Request` event + `waitUntil` on context             |
+
+## Local compatibility and verification
+
+### HTTP bodies and errors
+
+The FC3, SCF and veFaaS adapters accept a parsed event object, a UTF-8 JSON string or a Buffer containing UTF-8 JSON. The outer event encoding is independent of the HTTP body. Unknown events fail before invoking an application unless an explicit non-HTTP handler or the legacy ignore option is configured.
+
+For `application/x-www-form-urlencoded`, parsed objects are reconstructed as UTF-8 form fields. Header names and the media type are case-insensitive. Strings, booleans and finite numbers become field values. A null field becomes an empty value. A nonempty array of these values produces repeated keys in order. Nested objects, nested or empty arrays and a conflicting Base64 flag on a parsed form are rejected with 400. An unsupported charset on a reconstructed form returns 415. Other object bodies keep JSON serialization.
+
+Raw strings and Buffers retain their bytes. Base64 strings are decoded on transports that support them. The request length reflects the bytes delivered. A gateway may have already discarded field order, duplicate keys or encoding choices such as `+` versus `%20`. For byte-based webhook signatures, use a byte-preserving path. Reconstructed fields only support semantic comparisons.
+
+SCF Function URL and veFaaS use a text response envelope with `statusCode`, `headers` and `body`. These paths reject binary request representations with 415 and unsupported binary or multiple Set-Cookie responses with 501. A single cookie and redirect location are preserved. An application exception returns a generic 500 in the correct envelope. Gateway and FC3 paths that carry Base64 flags retain their binary support.
+
+With `DEBUG=serverless-adapter`, the adapter records provider, event kind, a bounded runtime request ID where available, duration, outcome, HTTP status and failure stage. The adapter excludes headers, payloads, credentials, raw contexts and exceptions. `UnsupportedEventError.detail` and `eventKeys` remain available to the caller. Do not forward those fields without review. Application middleware, framework loggers and non-HTTP handler exceptions remain under application control.
+
+### Run the comparison
+
+The versioned [Local v1 manifest](fixtures/local-v1.json) is also available as `require('@geek-fun/serverless-adapter/fixtures/local-v1.json')`. It contains synthetic data. A `documented` source means the shape follows a provider example. A `synthetic` source is a constructed control. Neither is a capture from a running cloud account.
+
+- `npm test` runs the offline matrix. It compares the declared route, query, cookie, body, status and invocation count with Express, Koa and Hono using automatic and explicit provider selection. The same entry point receives a timer. The five-provider form tests exercise the shared request builder only.
+- For a separate CLI check, build the adapter and point the runner at an installed ServerlessInsight package. The optional second path selects a separately installed adapter, for example a local npm tarball installed in a test project.
+
+```sh
+npm run build
+node tests/local-cli/check.cjs /path/to/node_modules/@geek-fun/serverlessinsight
+```
+
+Run on an isolated development machine. The CLI starts temporary HTTP listeners and may bind all interfaces. The runner sends synthetic requests to loopback, uses an isolated home, starts no deployment and waits for a real local timer on each provider. Allow at least one minute for veFaaS. JSON results compare a direct handler with the three frameworks for a successful order and a business rejection. Exit codes are 0 for pass, 1 for mismatch and 2 for a harness error.
+
+The CLI currently produces a gateway-style FC event. The built-in FC3 HTTP case has an independent fixture. The host Node version may differ from the declared runtime. Before claiming cloud parity, compare the same package versions in an isolated account with a successful request, a failure and a timer for every claimed path. Keep missing or blocked evidence separate from successful offline comparisons.
 
 ## Contributing
 

@@ -90,15 +90,15 @@ export interface VolcengineVefaasResponse {
   multiValueHeaders?: { [key: string]: string[] };
 }
 
-/**
- * Volcengine veFaaS Event (Buffer containing JSON)
- */
-export type VolcengineEvent = Buffer;
+export type VolcengineEvent = Buffer | string | VolcengineApiGatewayEvent | VolcengineTimerEvent;
+export type VolcengineInvocationContext =
+  | VolcengineVefaasContext
+  | Pick<VolcengineVefaasContext, 'requestId'>;
 
 /**
  * Volcengine veFaaS Handler Type
  */
 export type VolcengineHandler = (
   event: VolcengineEvent,
-  context: VolcengineVefaasContext,
+  context: VolcengineInvocationContext,
 ) => Promise<VolcengineVefaasResponse>;
