@@ -62,7 +62,7 @@ export type ConfigSetOptions = {
   readonly fetchImpl?: typeof fetch;
   /** Disable the local snapshot file fallback (default false). */
   readonly disableLocalFile?: boolean;
-  /** Override the local snapshot path (defaults to `<cwd>/.serverlessinsight/local-config.json`). */
+  /** Override SI_LOCAL_CONFIG_FILE or the single-service snapshot in the working directory. */
   readonly localFilePath?: string;
 };
 
@@ -261,7 +261,7 @@ export const createConfigSet = (options?: ConfigSetOptions): ConfigSet => {
   const prefetch = options?.prefetch ?? true;
   const fetchImpl = options?.fetchImpl ?? fetch;
   const disableLocalFile = options?.disableLocalFile ?? false;
-  const localFilePath = options?.localFilePath;
+  const localFilePath = options?.localFilePath ?? (readEnv('SI_LOCAL_CONFIG_FILE') || undefined);
   const include = options?.include ? [...options.include] : undefined;
 
   let state: CacheState = { snapshot: null, fetchedAt: 0, retryAfter: 0 };

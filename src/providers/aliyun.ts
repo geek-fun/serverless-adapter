@@ -11,6 +11,14 @@ import {
 } from '../types';
 import { decodeTimerPayload } from '../common';
 
+// FC3 built-in HTTP uses the encoded rawPath. requestContext.http.path is decoded.
+const route = (raw: Record<string, unknown>) => {
+  const context = raw.requestContext as { http?: { method?: unknown } } | undefined;
+  return raw.rawPath !== undefined
+    ? { path: raw.rawPath, method: context?.http?.method }
+    : { path: raw.path, method: raw.httpMethod };
+};
+
 export class AliyunProvider extends BaseProvider {
   readonly name = 'aliyun' as const;
 
@@ -31,7 +39,8 @@ export class AliyunProvider extends BaseProvider {
       return { kind: 'unknown' };
     }
 
-    if (this.looksLikeHttpEvent(raw)) {
+    const { path, method } = route(raw);
+    if (this.isHttpRoute(path, method)) {
       return { kind: 'http' };
     }
 
@@ -46,7 +55,13 @@ export class AliyunProvider extends BaseProvider {
    */
   normalizeTimerEvent(rawEvent: ProviderEvent): (TimerEvent & { triggerName: string }) | null {
     const raw = this.parseEventPayload(rawEvent);
-    if (!raw || this.looksLikeHttpEvent(raw) || typeof raw.triggerName !== 'string') {
+    if (
+      !raw ||
+      raw.path != null ||
+      raw.rawPath != null ||
+      raw.httpMethod != null ||
+      typeof raw.triggerName !== 'string'
+    ) {
       return null;
     }
 
@@ -60,17 +75,12 @@ export class AliyunProvider extends BaseProvider {
   }
 
   normalizeEvent(rawEvent: ProviderEvent): ServerlessEvent {
-    let raw: Record<string, unknown>;
-    if (Buffer.isBuffer(rawEvent)) {
-      raw = JSON.parse(rawEvent.toString());
-    } else if (typeof rawEvent === 'string') {
-      raw = JSON.parse(rawEvent);
-    } else {
-      raw = rawEvent as unknown as Record<string, unknown>;
-    }
+    const raw = this.requireEvent(rawEvent);
+    const { path, method } = route(raw);
     return {
-      path: (raw.path as string) || '/',
-      httpMethod: (raw.httpMethod as string) || 'GET',
+      path: (path as string) || '/',
+      httpMethod: (method as string) || 'GET',
+      ...(typeof raw.rawQueryString === 'string' ? { rawQueryString: raw.rawQueryString } : {}),
       headers: (raw.headers as Record<string, string>) || {},
       queryParameters: (raw.queryParameters as Record<string, string>) || {},
       pathParameters: (raw.pathParameters as Record<string, string>) || {},
@@ -91,7 +101,7 @@ export class AliyunProvider extends BaseProvider {
     };
   }
 
-  detect(_rawEvent: ProviderEvent, rawContext: ProviderContext): boolean {
+  detect(rawEvent: ProviderEvent, rawContext: ProviderContext): boolean {
     const context = rawContext as AliyunApiGatewayContext;
 
     if (context.service?.name || context.tracing || context.logger) {
@@ -102,6 +112,13 @@ export class AliyunProvider extends BaseProvider {
       return true;
     }
 
-    return false;
+    if (!context.requestId) return false;
+    const raw = this.parseEventPayload(rawEvent);
+    return !!(
+      raw &&
+      raw.version === 'v1' &&
+      raw.rawPath &&
+      this.isHttpRoute(raw.rawPath, route(raw).method)
+    );
   }
 }

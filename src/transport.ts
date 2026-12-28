@@ -1,4 +1,5 @@
 import { Writable } from 'stream';
+import { validUtf8 } from './common/event';
 import { IncomingHttpHeaders } from 'http';
 import ServerlessRequest from './serverlessRequest';
 import ServerlessResponse from './serverlessResponse';
@@ -70,17 +71,22 @@ export const buildResponse = ({
 }) => {
   const { headers, multiValueHeaders } = sanitizeHeaders(ServerlessResponse.headers(response));
 
-  const contentType = String(headers['content-type'] || '');
-  const isBinaryResponse = Boolean(
-    contentType &&
-    (contentType.startsWith('image/') ||
-      contentType.startsWith('audio/') ||
-      contentType.startsWith('video/') ||
-      contentType === 'application/pdf' ||
-      contentType.includes('font/')),
-  );
-
+  const contentType = String(headers['content-type'] || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
   const bodyBuffer = ServerlessResponse.body(response);
+  const isBinaryResponse =
+    !validUtf8(bodyBuffer) ||
+    Boolean(
+      contentType &&
+      (contentType.startsWith('image/') ||
+        contentType.startsWith('audio/') ||
+        contentType.startsWith('video/') ||
+        contentType === 'application/pdf' ||
+        contentType.includes('font/')),
+    );
+
   let body: string;
 
   if (isBinaryResponse) {

@@ -1,7 +1,10 @@
-import { IncomingHttpHeaders } from 'http';
-import { Express } from 'express';
-import Application from 'koa';
-import { AliyunApiGatewayContext, AliyunEvent, AliyunResponse } from './aliyun';
+import type { IncomingHttpHeaders, RequestListener } from 'http';
+import {
+  AliyunApiGatewayContext,
+  AliyunEvent,
+  AliyunHttpTriggerEvent,
+  AliyunResponse,
+} from './aliyun';
 import {
   TencentApiGatewayEvent,
   TencentFunctionUrlEvent,
@@ -13,6 +16,7 @@ import {
 import {
   VolcengineApiGatewayEvent,
   VolcengineVefaasContext,
+  VolcengineInvocationContext,
   VolcengineVefaasResponse,
   VolcengineEvent,
   VolcengineHandler,
@@ -28,7 +32,7 @@ import {
 } from './aws';
 import { CloudflareEvent, CloudflareResponse, CloudflareWorkerContext } from './cloudflare';
 
-export { AliyunApiGatewayContext, AliyunEvent, AliyunResponse };
+export { AliyunApiGatewayContext, AliyunEvent, AliyunHttpTriggerEvent, AliyunResponse };
 export {
   TencentApiGatewayEvent,
   TencentFunctionUrlEvent,
@@ -40,6 +44,7 @@ export {
 export {
   VolcengineApiGatewayEvent,
   VolcengineVefaasContext,
+  VolcengineInvocationContext,
   VolcengineVefaasResponse,
   VolcengineEvent,
   VolcengineHandler,
@@ -59,9 +64,6 @@ export type Context = AliyunApiGatewayContext;
 export type Event = Buffer;
 
 /**
- * Unified Serverless Event format used internally
- */
-/**
  * Minimal interface for Hono app detection via duck-typing
  */
 export type HonoApp = { fetch: (request: Request) => Response | Promise<Response> };
@@ -71,6 +73,7 @@ export type ServerlessEvent = {
   httpMethod: string;
   headers: Record<string, string>;
   queryParameters: Record<string, string>;
+  rawQueryString?: string;
   pathParameters: Record<string, string>;
   body: string | Buffer | Record<string, unknown> | unknown;
   isBase64Encoded: boolean;
@@ -90,7 +93,10 @@ export type ServerlessResponse = {
 /**
  * What an HTTP invocation answers with: the API-Gateway style response envelope.
  */
-export type ServerlessHandlerResult = ServerlessResponse;
+export type ServerlessHandlerResult = Omit<ServerlessResponse, 'isBase64Encoded'> & {
+  /** Absent on SCF Function URL and veFaaS text responses. */
+  isBase64Encoded?: boolean;
+};
 
 /**
  * The handler the adapter returns.
@@ -164,7 +170,7 @@ export type EventHandlers = {
  * A web framework application accepted by the adapter. Express is a function,
  * Koa exposes `.callback`, Hono exposes `.fetch`.
  */
-export type FrameworkApp = Express | Application | HonoApp;
+export type FrameworkApp = RequestListener | { callback(): RequestListener } | HonoApp;
 
 /**
  * The `events` option of the symmetric entrypoint form, which additionally
@@ -192,7 +198,7 @@ export type CloudProvider = 'aliyun' | 'tencent' | 'volcengine' | 'aws' | 'cloud
 export type ProviderContext =
   | AliyunApiGatewayContext
   | TencentScfContext
-  | VolcengineVefaasContext
+  | VolcengineInvocationContext
   | AwsLambdaContext
   | CloudflareWorkerContext;
 
@@ -200,6 +206,7 @@ export type ProviderContext =
  * Provider-specific event types
  */
 export type ProviderEvent =
+  | Record<string, unknown>
   | AliyunEvent
   | TencentEvent
   | VolcengineEvent
@@ -211,4 +218,4 @@ export type ProviderEvent =
  * `serverlessAdapter` (or `ServerlessHandler<Result>` directly) — this alias
  * predates the symmetric entrypoint form and the non-HTTP `events` handlers.
  */
-export type ServerlessAdapter = (app: Express | Application | HonoApp) => ServerlessHandler;
+export type ServerlessAdapter = (app: FrameworkApp) => ServerlessHandler;

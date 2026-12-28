@@ -72,7 +72,8 @@ describe('serverlessAdapter', () => {
     const result = await handler(Buffer.from(JSON.stringify(event)), defaultContext);
 
     expect(result.statusCode).toBe(500);
-    expect(result.body).toContain('intentional test error');
+    expect(result.body).toBe('Internal Server Error');
+    expect(result.body).not.toContain('intentional test error');
   });
 
   it('should handle request with query parameters', async () => {

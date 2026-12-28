@@ -1,0 +1,360 @@
+{
+  "schemaVersion": 1,
+  "evidence": "fixture-only",
+  "representations": ["object", "json", "buffer"],
+  "selection": ["auto", "explicit"],
+  "forms": [
+    {
+      "id": "form.parsed",
+      "source": "synthetic",
+      "contentType": "application/x-www-form-urlencoded; charset=UTF-8",
+      "body": {
+        "label": "a+b & x=42%",
+        "empty": "",
+        "unicode": "✓",
+        "item": ["first", "last"]
+      },
+      "expected": {
+        "fields": {
+          "label": "a+b & x=42%",
+          "empty": "",
+          "unicode": "✓",
+          "item": ["first", "last"]
+        },
+        "byteLength": 71,
+        "exactInputBytes": false
+      }
+    },
+    {
+      "id": "form.raw",
+      "source": "synthetic",
+      "contentType": "application/x-www-form-urlencoded",
+      "body": "item=first&label=a%2bb%20%26+x%3d42%25&empty=&unicode=%E2%9C%93&item=last",
+      "expected": {
+        "fields": {
+          "label": "a+b & x=42%",
+          "empty": "",
+          "unicode": "✓",
+          "item": ["first", "last"]
+        },
+        "byteLength": 73,
+        "exactInputBytes": true
+      }
+    }
+  ],
+  "http": [
+    {
+      "id": "aliyun.gateway.order",
+      "provider": "aliyun",
+      "trigger": "gateway",
+      "runtime": "nodejs18",
+      "source": "synthetic",
+      "context": {
+        "requestId": "fc-1",
+        "service": {
+          "name": "orders"
+        }
+      },
+      "event": {
+        "httpMethod": "POST",
+        "path": "/orders",
+        "headers": {
+          "content-type": "application/json",
+          "cookie": "sample=order"
+        },
+        "body": "{\"id\":42}",
+        "queryParameters": {
+          "include": "price"
+        },
+        "pathParameters": {},
+        "isBase64Encoded": false
+      },
+      "expected": {
+        "method": "POST",
+        "path": "/orders",
+        "query": {
+          "include": "price"
+        },
+        "cookie": "sample=order",
+        "status": 201,
+        "body": {
+          "id": 42
+        },
+        "invocations": 1
+      }
+    },
+    {
+      "id": "aliyun.fc3-http.order",
+      "provider": "aliyun",
+      "trigger": "fc3-http",
+      "runtime": "nodejs18",
+      "source": "documented",
+      "context": {
+        "requestId": "fc-2",
+        "service": {
+          "name": "orders"
+        }
+      },
+      "event": {
+        "version": "v1",
+        "rawPath": "/orders",
+        "headers": {
+          "content-type": "application/json",
+          "cookie": "sample=order"
+        },
+        "queryParameters": {
+          "include": "price"
+        },
+        "body": "{\"id\":42}",
+        "isBase64Encoded": false,
+        "requestContext": {
+          "requestId": "fc-2",
+          "http": {
+            "method": "POST",
+            "path": "/orders"
+          }
+        }
+      },
+      "expected": {
+        "method": "POST",
+        "path": "/orders",
+        "query": {
+          "include": "price"
+        },
+        "cookie": "sample=order",
+        "status": 201,
+        "body": {
+          "id": 42
+        },
+        "invocations": 1
+      }
+    },
+    {
+      "id": "tencent.function-url.order",
+      "provider": "tencent",
+      "trigger": "function-url",
+      "runtime": "nodejs18",
+      "source": "documented",
+      "context": {
+        "request_id": "scf-1",
+        "namespace": "default",
+        "tencentcloud_region": "ap-guangzhou"
+      },
+      "event": {
+        "httpMethod": "POST",
+        "path": "/orders",
+        "headers": {
+          "content-type": "application/json",
+          "cookie": "sample=order"
+        },
+        "body": "{\"id\":42}",
+        "queryString": {
+          "include": "price"
+        }
+      },
+      "expected": {
+        "method": "POST",
+        "path": "/orders",
+        "query": {
+          "include": "price"
+        },
+        "cookie": "sample=order",
+        "status": 201,
+        "body": {
+          "id": 42
+        },
+        "invocations": 1
+      }
+    },
+    {
+      "id": "volcengine.vefaas-http.order",
+      "provider": "volcengine",
+      "trigger": "vefaas-http",
+      "runtime": "node20/v1",
+      "source": "documented",
+      "context": {
+        "requestId": "ve-1"
+      },
+      "event": {
+        "httpMethod": "POST",
+        "path": "/orders",
+        "headers": {
+          "content-type": "application/json",
+          "cookie": "sample=order",
+          "X-Faas-Request-Id": "ve-1"
+        },
+        "body": "{\"id\":42}",
+        "queryStringParameters": {
+          "include": "price"
+        },
+        "pathParameters": {}
+      },
+      "expected": {
+        "method": "POST",
+        "path": "/orders",
+        "query": {
+          "include": "price"
+        },
+        "cookie": "sample=order",
+        "status": 201,
+        "body": {
+          "id": 42
+        },
+        "invocations": 1
+      }
+    }
+  ],
+  "timers": [
+    {
+      "id": "aliyun.timer",
+      "provider": "aliyun",
+      "trigger": "timer",
+      "runtime": "nodejs18",
+      "source": "documented",
+      "context": {
+        "requestId": "fc-1",
+        "service": {
+          "name": "orders"
+        }
+      },
+      "event": {
+        "triggerName": "billing",
+        "triggerTime": "2026-01-02T03:04:05.000Z",
+        "payload": "{\"job\":\"reconcile\"}"
+      },
+      "expected": {
+        "triggerName": "billing",
+        "triggerTime": "2026-01-02T03:04:05.000Z",
+        "payload": {
+          "job": "reconcile"
+        },
+        "invocations": 1,
+        "httpInvocations": 0
+      }
+    },
+    {
+      "id": "tencent.timer",
+      "provider": "tencent",
+      "trigger": "timer",
+      "runtime": "nodejs18",
+      "source": "documented",
+      "context": {
+        "request_id": "scf-1",
+        "namespace": "default",
+        "tencentcloud_region": "ap-guangzhou"
+      },
+      "event": {
+        "Type": "Timer",
+        "TriggerName": "billing",
+        "Time": "2026-01-02T03:04:05.000Z",
+        "Message": "{\"job\":\"reconcile\"}"
+      },
+      "expected": {
+        "triggerName": "billing",
+        "triggerTime": "2026-01-02T03:04:05.000Z",
+        "payload": {
+          "job": "reconcile"
+        },
+        "invocations": 1,
+        "httpInvocations": 0
+      }
+    },
+    {
+      "id": "volcengine.timer",
+      "provider": "volcengine",
+      "trigger": "timer",
+      "runtime": "node20/v1",
+      "source": "documented",
+      "context": {
+        "requestId": "ve-1"
+      },
+      "event": {
+        "type": "faas.timer.event",
+        "specversion": "1.0",
+        "id": "evt-1",
+        "source": "/faas/event/timer/billing",
+        "time": "2026-01-02T03:04:05.000Z",
+        "data": "{\"job\":\"reconcile\"}"
+      },
+      "expected": {
+        "triggerName": "billing",
+        "triggerTime": "2026-01-02T03:04:05.000Z",
+        "payload": {
+          "job": "reconcile"
+        },
+        "invocations": 1,
+        "httpInvocations": 0
+      }
+    }
+  ],
+  "rejections": [
+    {
+      "id": "aliyun.unknown",
+      "provider": "aliyun",
+      "trigger": "unknown",
+      "runtime": "nodejs18",
+      "source": "synthetic",
+      "context": {
+        "requestId": "fc-1",
+        "service": {
+          "name": "orders"
+        }
+      },
+      "event": {
+        "type": "storage.object",
+        "data": {
+          "path": "/"
+        }
+      },
+      "expected": {
+        "rejection": "classification",
+        "explicitRejection": "classification",
+        "invocations": 0
+      }
+    },
+    {
+      "id": "tencent.unknown",
+      "provider": "tencent",
+      "trigger": "unknown",
+      "runtime": "nodejs18",
+      "source": "synthetic",
+      "context": {
+        "request_id": "scf-1",
+        "namespace": "default",
+        "tencentcloud_region": "ap-guangzhou"
+      },
+      "event": {
+        "type": "storage.object",
+        "data": {
+          "path": "/"
+        }
+      },
+      "expected": {
+        "rejection": "classification",
+        "explicitRejection": "classification",
+        "invocations": 0
+      }
+    },
+    {
+      "id": "volcengine.unknown",
+      "provider": "volcengine",
+      "trigger": "unknown",
+      "runtime": "node20/v1",
+      "source": "synthetic",
+      "context": {
+        "requestId": "ve-1"
+      },
+      "event": {
+        "type": "storage.object",
+        "data": {
+          "path": "/"
+        }
+      },
+      "expected": {
+        "rejection": "detection",
+        "explicitRejection": "classification",
+        "invocations": 0
+      }
+    }
+  ]
+}

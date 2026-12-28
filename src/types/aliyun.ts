@@ -42,10 +42,22 @@ export type AliyunApiGatewayContext = {
   };
 };
 
-/**
- * Aliyun Function Compute Event (Buffer containing JSON)
- */
-export type AliyunEvent = Buffer;
+/** The built-in FC3 HTTP trigger keeps the encoded path in rawPath. */
+export interface AliyunHttpTriggerEvent {
+  version?: 'v1';
+  rawPath: string;
+  rawQueryString?: string;
+  requestContext: {
+    requestId?: string;
+    http: { method: string; path?: string };
+  };
+  headers?: Record<string, string>;
+  queryParameters?: Record<string, string>;
+  body?: string | null;
+  isBase64Encoded?: boolean;
+}
+
+export type AliyunEvent = Buffer | string | AliyunHttpTriggerEvent;
 
 /**
  * Aliyun Function Compute Response

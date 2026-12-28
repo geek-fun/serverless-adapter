@@ -50,14 +50,7 @@ export class VolcengineProvider extends BaseProvider {
       return { kind: 'unknown' };
     }
 
-    const requestMethod =
-      typeof raw.httpMethod === 'string'
-        ? raw.httpMethod
-        : typeof raw.method === 'string'
-          ? raw.method
-          : undefined;
-
-    if (typeof raw.path === 'string' && requestMethod !== undefined) {
+    if (raw.type == null && this.isHttpRoute(raw.path, raw.httpMethod ?? raw.method)) {
       return { kind: 'http' };
     }
 
@@ -80,9 +73,7 @@ export class VolcengineProvider extends BaseProvider {
    *   "datacontenttype": "application/octet-stream", "data": "Hello Volcengine" }
    * ```
    *
-   * `serverlessinsight`'s local runner emits the SCF-style
-   * `{Type: 'Timer', TriggerName, Time, Message}` envelope for veFaaS, which is
-   * still accepted so `si local` keeps working.
+   * Legacy integrations using SCF-style timers remain supported with a known provider.
    *
    * @see https://www.volcengine.com/docs/6662/116914
    */
@@ -107,9 +98,9 @@ export class VolcengineProvider extends BaseProvider {
   }
 
   normalizeEvent(rawEvent: ProviderEvent): ServerlessEvent {
-    const volcengineEvent = JSON.parse(
-      Buffer.from(rawEvent as Buffer).toString(),
-    ) as VolcengineApiGatewayEvent;
+    const raw = this.requireEvent(rawEvent);
+    this.checkTextBody(raw);
+    const volcengineEvent = raw as unknown as VolcengineApiGatewayEvent;
 
     return {
       path: volcengineEvent.path,
@@ -124,17 +115,10 @@ export class VolcengineProvider extends BaseProvider {
   }
 
   formatResponse(response: ServerlessResponse): VolcengineVefaasResponse {
-    return {
-      statusCode: response.statusCode,
-      headers: response.headers,
-      body: response.body,
-      multiValueHeaders: (response as Record<string, unknown>).multiValueHeaders as
-        | { [key: string]: string[] }
-        | undefined,
-    };
+    return this.textResponse(response);
   }
 
-  detect(_rawEvent: ProviderEvent, rawContext: ProviderContext): boolean {
+  detect(rawEvent: ProviderEvent, rawContext: ProviderContext): boolean {
     const context = rawContext as VolcengineVefaasContext;
     const aliyunContext = rawContext as {
       service?: { name?: string };
@@ -151,10 +135,23 @@ export class VolcengineProvider extends BaseProvider {
       return false;
     }
 
-    return !!(
-      context.requestId &&
+    if (!context.requestId || typeof context.requestId !== 'string') return false;
+    if (
       context.region &&
       (context.accountId || context.credentials || context.function?.memoryMb)
+    ) {
+      return true;
+    }
+
+    // Local passes only requestId. Require independent veFaaS markers, never
+    // infer a provider from a generic HTTP event or a request ID alone.
+    const raw = this.parseEventPayload(rawEvent);
+    if (!raw) return false;
+    if (raw.type === VEFAAS_TIMER_EVENT_TYPE) return true;
+    const headers = this.normalizeHeaders(raw.headers as Record<string, string>);
+    return (
+      this.isHttpRoute(raw.path, raw.httpMethod) &&
+      headers['x-faas-request-id'] === context.requestId
     );
   }
 }
